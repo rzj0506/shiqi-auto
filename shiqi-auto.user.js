@@ -2,8 +2,8 @@
 // @name         石器倖存者自動躲避
 // @name:zh-CN   石器幸存者助手
 // @namespace    sa-survivors-local-helper
-// @version      0.12.0
-// @description  副本内自动闪避、拾取、抓宠及处理事件，支持指定地图重复战斗和自动开荒。
+// @version      0.13.0
+// @description  副本内自动闪避、拾取、抓宠及处理事件，支持重复战斗、自动开荒和自动练宠。
 // @match        https://sa-survivors.com/survivors/*
 // @homepageURL  https://github.com/rzj0506/shiqi-auto
 // @supportURL   https://github.com/rzj0506/shiqi-auto/issues
@@ -84,7 +84,7 @@
   const options = {
     magnet: false, magnetSlot: '', capture: false, rate: 60,
     pickupBefore: 0, avoidMonsters: true, avoidBefore: 20,
-    battleMode: 'off', battleMap: '', battleDifficulty: '',
+    battleMode: 'off', battleMap: '', battleDifficulty: '', autoTrainPet: false,
   };
   let position = { x: 12, y: 86 };
   function validNumber(value, maximum) {
@@ -92,7 +92,7 @@
   }
   try {
     const saved = JSON.parse(localStorage.getItem(settingsKey) || '{}');
-    for (const name of ['magnet', 'capture']) options[name] = saved?.[name] === true;
+    for (const name of ['magnet', 'capture', 'autoTrainPet']) options[name] = saved?.[name] === true;
     options.battleMode = ['off', 'repeat', 'frontier'].includes(saved?.battleMode)
       ? saved.battleMode : saved?.repeat === true ? 'repeat' : 'off';
     if (maps.some(map => map.id === saved?.battleMap)) options.battleMap = saved.battleMap;
@@ -208,7 +208,9 @@
         </label>
       </div>
       <div class="section run-config">
-        <label class="row" for="battleMode">
+        <label class="row" for="autoTrainPet"><span>自动练宠（五星完美转生）</span><input class="switch" id="autoTrainPet" type="checkbox"></label>
+        <small class="hint">单人刷图结算后检查出战主宠，转生后继续刷。</small>
+        <label class="row subrow" for="battleMode">
           <span>战斗模式</span>
           <select class="control" id="battleMode">
             <option value="off">手动出发</option><option value="repeat">重复战斗</option><option value="frontier">自动开荒</option>
@@ -266,7 +268,7 @@
   for (const level of difficultyLevels) difficultySelect.add(new Option(level + '%', String(level)));
 
   for (const field of ['magnet', 'magnetSlot', 'capture', 'rate', 'pickupBefore', 'avoidMonsters', 'avoidBefore',
-    'battleMode', 'battleMap', 'battleDifficulty']) {
+    'battleMode', 'battleMap', 'battleDifficulty', 'autoTrainPet']) {
     const input = shadow.getElementById(field);
     if (input.type === 'checkbox') input.checked = options[field];
     else input.value = options[field];
@@ -276,7 +278,7 @@
         if (validNumber(input.valueAsNumber, Number(input.max))) options[field] = input.valueAsNumber;
         input.value = String(options[field]);
       } else options[field] = input.value;
-      if (field.startsWith('battle')) resetRunRouting();
+      if (field.startsWith('battle') || field === 'autoTrainPet') resetRunRouting();
       if (['avoidMonsters', 'avoidBefore', 'pickupBefore'].includes(field)) nextMapScan = 0;
       refreshSettings();
       persistOptions();
@@ -400,10 +402,55 @@
     }
   }
 
+  function observePetTrainingHud(hud, gameContext, raw, text, x, y) {
+    const training = hud.training;
+    const button = (name, buttonX = x, buttonY = y) => { training[name] = menuPoint(gameContext, buttonX, buttonY); };
+    if (text === '角色' && y >= 566 && y <= 586) {
+      button('characterMenu', textCenter(gameContext, raw, x), 580);
+    } else if (text === '轉生' && y >= 280 && y < 555) {
+      button('hallMenu', x + 24, y + 12);
+    } else if (text === '轉生殿' && x === 400 && y >= 48 && y <= 56) {
+      training.hall = true;
+    } else if (text === '寵物轉生' && x === 230 && y >= 94 && y <= 106) {
+      button('petTab', 230, 101);
+    } else if (text === '返回村莊' && x === 400 && y >= 537 && y <= 555) {
+      button('back', 400, 547);
+    } else if (y === 136 && text.startsWith('寵物練到高等再轉回')) {
+      training.petTabOpen = true;
+    } else if (text === '出戰' && (x === 210 || x === 386) && (y - 189) % 50 === 0 && y >= 189 && y <= 389) {
+      const startX = x - 158, startY = y - 33;
+      training.mainRows.push({ click: menuPoint(gameContext, startX + 84, startY + 22),
+        border: menuPoint(gameContext, startX + 24, startY) });
+    } else if (y >= 418 && y <= 432 && (x === 72 || x === 384) && (text === '◀' || text === '▶')) {
+      button(text === '◀' ? 'previousPage' : 'nextPage');
+    } else if (y === 425 && x >= 196 && x <= 259) {
+      training.page.push(raw);
+    } else if (y === 246 && x >= 425 && x <= 745) {
+      training.detailName.push(raw);
+    } else if (y === 270 && x >= 425 && x <= 745) {
+      training.detailLevel.push(raw);
+    } else if (y === 428 && x >= 425 && x <= 745 && text !== '看條件') {
+      training.rating.push(raw);
+    } else if (y === 448 && x >= 425 && x <= 745) {
+      training.inheritance.push(raw);
+    } else if (x === 585 && y >= 478 && y <= 501) {
+      const turn = text.match(/^寵物轉生[（(]\s*([1-5])\s*轉[）)]$/);
+      if (turn) {
+        training.nextTurn = Number(turn[1]);
+        button('prepare', 585, 487);
+      } else if (text === '再按一次確定') button('confirm', 585, 487);
+      else if (text === '條件未達成') training.ineligible = true;
+    } else if (x === 370 && y >= 226 && y <= 247) {
+      const pet = text.match(/^(.+?)\s+Lv\s*(\d{1,3})[（(]保留[）)]$/);
+      if (pet) training.runPet = { name: pet[1], level: Number(pet[2]) };
+    }
+  }
+
   const merchantSubtitle = '站 2 秒：60 石幣換一次升級';
   function observeHudText(hud, canvas, gameContext, raw, x, y) {
     const text = raw.trim();
-    if (options.battleMode !== 'off') observeRouteHud(hud, gameContext, text, x, y);
+    if (options.battleMode !== 'off' || options.autoTrainPet) observeRouteHud(hud, gameContext, text, x, y);
+    if (hud.training) observePetTrainingHud(hud, gameContext, raw, text, x, y);
     if ((text === '暫停' || text === '暂停') && x >= 54 && x <= 72 && y >= 34 && y <= 62) {
       hud.paused = true;
     } else if (text.startsWith('打字中：遊戲暫停') && y >= 460 && y <= 480) {
@@ -472,7 +519,7 @@
       // 读取本帧的游戏界面文字，绘图仍交给原有的 Canvas 方法。
       const fillText = function (text, x, y) {
         const result = drawText.apply(this, arguments);
-        if (hud && typeof text === 'string' && text.length <= 48) {
+        if (hud && typeof text === 'string' && text.length <= (hud.training ? 112 : 48)) {
           try { observeHudText(hud, canvas, this, text, x, y); } catch { /* 略过无法识别的文字。 */ }
         }
         return result;
@@ -483,6 +530,9 @@
           const current = hud = {
             at: performance.now(), stock: [], merchants: [], petArrows: [], pets: [],
             route: { chapters: [], pages: {}, difficulties: new Map(), cards: new Map() },
+            training: options.autoTrainPet ? {
+              mainRows: [], page: [], detailName: [], detailLevel: [], rating: [], inheritance: [],
+            } : null,
           };
           // 等这轮画布绘制结束后再读图。游戏后台 Worker 绘制的帧同样会到这里。
           queueMicrotask(() => {
@@ -922,6 +972,7 @@
   let magnetUsed = false, captureCandidate = null, nextCaptureAt = 0, petPlan = null;
   let resultSince = null, runRoute = null, menuAction = null, frontierStarted = false;
   let repeatHighest = null;
+  let petTraining = null, petTrainingChecked = false;
 
   function show(status) {
     if (status === lastStatus) return;
@@ -1072,6 +1123,8 @@
     menuAction = null;
     frontierStarted = false;
     repeatHighest = null;
+    petTraining = null;
+    petTrainingChecked = false;
   }
 
   function pressCanvasButton(point) {
@@ -1099,6 +1152,146 @@
     menuAction.count++;
     menuAction.next = now + 650;
     action();
+  }
+
+  function selectedTrainingRow(row) {
+    const gameContext = hudObserver?.context;
+    if (!gameContext || !row.border.scale) return false;
+    // 游戏只给被选中的卡片画金色描边，出战标记本身不会改变边框。
+    const { x, y, scale } = row.border;
+    const width = Math.max(1, Math.round(115 * scale));
+    const pixels = gameContext.getImageData(Math.round(x), Math.round(y - scale / 2), width, 1).data;
+    let hits = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i + 3] >= 225 && eventColor(pixels, i, [255, 211, 107], 18)) hits++;
+    }
+    return hits >= width * 0.6;
+  }
+
+  function finishPetTraining(now, status) {
+    petTraining.phase = 'leave';
+    petTraining.deadline = now + 10000;
+    petTraining.status = status;
+    menuAction = null;
+    show(status);
+    return true;
+  }
+
+  function stepPetTraining(hud, now) {
+    const plan = petTraining;
+    const view = hud.training;
+    const inVillage = hud.route.village && !view?.hall && !hud.returnToVillage;
+    if (hud.level && !view?.hall && !hud.returnToVillage) {
+      // 游戏的续局已先启动，这一局结果不再操作。
+      petTraining = null;
+      return false;
+    }
+    if (plan.phase === 'leave') {
+      if (inVillage) {
+        petTraining = null;
+        menuAction = null;
+        return false;
+      }
+      if (view?.hall && view.back && now < plan.deadline) {
+        selectMenu('train-back', now, plan.status, () => pressCanvasButton(view.back));
+      } else {
+        show(now < plan.deadline ? plan.status : '练宠未能回村 · 请检查游戏界面');
+      }
+      return true;
+    }
+    if (now > plan.deadline) {
+      if (hud.returnToVillage) {
+        petTraining = null;
+        runRoute = null;
+        menuAction = null;
+        return false;
+      }
+      const status = plan.phase === 'verify' ? '未确认转生结果 · 返回村庄' : '未能完成练宠检查 · 返回村庄';
+      return finishPetTraining(now, status);
+    }
+    if (plan.phase === 'return') {
+      if (hud.returnToVillage) {
+        selectMenu('train-return', now, '回村检查宠物转生', () => pressCanvasButton(hud.returnToVillage));
+        return true;
+      }
+      if (!inVillage) return true;
+      plan.phase = 'inspect';
+      plan.deadline = now + 12000;
+    }
+    if (inVillage && plan.phase === 'inspect') {
+      if (view.hallMenu) selectMenu('train-hall', now, '进入转生殿', () => pressCanvasButton(view.hallMenu));
+      else if (view.characterMenu) {
+        selectMenu('train-character', now, '打开角色菜单', () => pressCanvasButton(view.characterMenu));
+      }
+      return true;
+    }
+    if (!view?.hall) return true;
+    if (plan.phase === 'inspect' && !view.petTabOpen) {
+      if (view.petTab) selectMenu('train-tab', now, '打开宠物转生', () => pressCanvasButton(view.petTab));
+      return true;
+    }
+    if (!view.petTabOpen) return finishPetTraining(now, '宠物转生页面已切换 · 返回村庄');
+
+    const detail = view.detailName.join('').trim().match(/^(.+?)(?:[（(]\s*([1-5])\s*轉[）)])?$/);
+    const level = Number(view.detailLevel.join('').match(/^\s*Lv\s*(\d{1,3})\s*成長檔/)?.[1]);
+    const turn = detail ? Number(detail[2] ?? 0) : null;
+    const samePet = detail?.[1] === plan.pet.name;
+    if (plan.phase === 'verify') {
+      if (samePet && turn === plan.nextTurn && level === 1) {
+        return finishPetTraining(now, '完美转生成功 · ' + plan.pet.name + ' ' + turn + ' 转');
+      }
+      show('等待游戏确认宠物转生');
+      return true;
+    }
+
+    const main = view.mainRows.length === 1 ? view.mainRows[0] : null;
+    const selected = main && selectedTrainingRow(main);
+    const sameBefore = samePet && level === plan.pet.level;
+    const perfect = /^\s*這次精靈王評星[：:]\s*★★★★★\s*完美轉生/.test(view.rating.join(''))
+      && /^\s*轉生後[：:]\s*Lv\s*1\s*[、,，]\s*繼承\s*20\s*[%％]/.test(view.inheritance.join(''));
+    if (plan.phase === 'confirm') {
+      if (!selected || !sameBefore || !perfect || turn !== plan.nextTurn - 1 || view.ineligible) {
+        return finishPetTraining(now, '完美转生条件已变化 · 继续刷图');
+      }
+      if (now - plan.preparedAt >= 2700) return finishPetTraining(now, '未收到转生确认 · 继续刷图');
+      if (view.confirm && now - plan.preparedAt >= 600) {
+        // 确认只点一次。服务器响应慢时等画面更新，避免重复提交。
+        plan.phase = 'verify';
+        plan.deadline = now + 12000;
+        pressCanvasButton(view.confirm);
+      }
+      return true;
+    }
+
+    if (!main) {
+      const pages = view.page.join('').trim().match(/^(\d{1,3})\s*[/／]\s*(\d{1,3})$/);
+      if (!pages || view.mainRows.length) return finishPetTraining(now, '找不到唯一出战主宠 · 继续刷图');
+      const page = Number(pages[1]), total = Number(pages[2]);
+      if (page !== plan.page) {
+        plan.page = page;
+        plan.deadline = now + 8000;
+      }
+      if (page === 1) plan.scanForward = true;
+      const arrow = plan.scanForward ? view.nextPage : view.previousPage;
+      if (!arrow || (plan.scanForward && page >= total)) return finishPetTraining(now, '没有找到出战主宠 · 继续刷图');
+      selectMenu('train-page:' + page + ':' + plan.scanForward, now, '查找出战主宠 · ' + page + '/' + total,
+        () => pressCanvasButton(arrow));
+      return true;
+    }
+    if (!selected) {
+      selectMenu('train-select:' + plan.page, now, '选中出战主宠', () => pressCanvasButton(main.click));
+      return true;
+    }
+    if (!sameBefore) return finishPetTraining(now, '出战主宠与本局结算不符 · 继续刷图');
+    if (!view.prepare || !perfect || view.nextTurn !== turn + 1) {
+      return finishPetTraining(now, '未满足五星完美转生 · 继续刷图');
+    }
+    plan.phase = 'confirm';
+    plan.nextTurn = view.nextTurn;
+    plan.preparedAt = now;
+    show('确认五星完美转生 · ' + plan.pet.name);
+    pressCanvasButton(view.prepare);
+    return true;
   }
 
   function selectedDifficulty(point) {
@@ -1151,10 +1344,12 @@
       return true;
     }
     const last = readLastDeparture();
-    const fixed = difficultyLevels.indexOf(Number(options.battleDifficulty));
-    const map = options.battleMap || last?.map;
+    const routeConfigured = options.battleMode !== 'off';
+    const fixed = routeConfigured ? difficultyLevels.indexOf(Number(options.battleDifficulty)) : -1;
+    const configuredMap = routeConfigured ? options.battleMap : '';
+    const map = configuredMap || last?.map;
     const frontier = options.battleMode === 'frontier';
-    const highest = options.battleDifficulty === highestDifficulty;
+    const highest = routeConfigured && options.battleDifficulty === highestDifficulty;
     if (frontier && !hud.outcome) {
       show('等待确认通关结果');
       return true;
@@ -1178,7 +1373,18 @@
       frontierStarted = true;
     }
 
-    if ((!frontier && !highest && !options.battleMap && fixed < 0) || (sameMap && last.index === index)) {
+    const repeat = (!frontier && !highest && !configuredMap && fixed < 0) || (sameMap && last.index === index);
+    const pet = hud.training?.runPet;
+    if (options.autoTrainPet && !petTrainingChecked && hud.outcome && last && pet?.level >= 100) {
+      // 第一转的五星等级门槛是 100，以后的门槛只会更高。
+      petTrainingChecked = true;
+      runRoute = repeat ? { map: last.map, index: last.index, fallback: null, scanHighest: false, returning: true }
+        : { map, index, fallback, scanHighest, returning: true };
+      petTraining = { pet, phase: 'return', deadline: now + 12000, scanForward: false };
+      return stepPetTraining(hud, now);
+    }
+
+    if (repeat) {
       selectMenu('repeat', now, '再来一局', () => pressCanvasButton(hud.repeat));
       return true;
     }
@@ -1272,11 +1478,16 @@
   }
 
   function stepBattleMenu(hud, now) {
-    if (options.battleMode === 'off' || !hud) return false;
-    if (hud.returnToVillage) return stepRunResult(hud, now);
+    if (!hud || (options.battleMode === 'off' && !options.autoTrainPet)) return false;
+    if (petTraining && stepPetTraining(hud, now)) return true;
+    if (hud.returnToVillage) {
+      if (options.battleMode === 'off' && !hud.outcome) return false;
+      return stepRunResult(hud, now);
+    }
     resultSince = null;
     const route = hud.route;
     if (route.list || route.launch || (route.village && !hud.level)) {
+      if (options.battleMode === 'off' && !runRoute) return false;
       resetBattleTracking();
       return stepDeparture(route, now);
     }
@@ -1625,6 +1836,7 @@
       }
       runRoute = null;
       menuAction = null;
+      petTrainingChecked = false;
       // 看见下一轮正常战斗后，才允许再次使用磁石。
       if (hud) magnetUsed = false;
       scanBattleMap(document.querySelector('canvas#overlay'), now, hud?.level);
@@ -1662,6 +1874,8 @@
     captureCandidate = null;
     resultSince = null;
     menuAction = null;
+    petTraining = null;
+    petTrainingChecked = false;
     if (enabled) watchGameCanvas();
     else stopHudObserver();
     show(enabled ? '等待战斗画面' : '已暂停');
@@ -1680,6 +1894,8 @@
     stopHudObserver();
     captureCandidate = null;
     resultSince = null;
+    petTraining = null;
+    petTrainingChecked = false;
   }
   // 原游戏失焦时会清空按键，下一帧根据新画面重新发送按下状态。
   window.addEventListener('blur', releaseMovement);
