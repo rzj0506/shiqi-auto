@@ -2,7 +2,7 @@
 // @name         石器倖存者自動躲避
 // @name:zh-CN   石器幸存者助手
 // @namespace    sa-survivors-local-helper
-// @version      0.13.0
+// @version      0.13.1
 // @description  副本内自动闪避、拾取、抓宠及处理事件，支持重复战斗、自动开荒和自动练宠。
 // @match        https://sa-survivors.com/survivors/*
 // @homepageURL  https://github.com/rzj0506/shiqi-auto
@@ -405,10 +405,15 @@
   function observePetTrainingHud(hud, gameContext, raw, text, x, y) {
     const training = hud.training;
     const button = (name, buttonX = x, buttonY = y) => { training[name] = menuPoint(gameContext, buttonX, buttonY); };
-    if (text === '角色' && y >= 566 && y <= 586) {
-      button('characterMenu', textCenter(gameContext, raw, x), 580);
-    } else if (text === '轉生' && y >= 280 && y < 555) {
-      button('hallMenu', x + 24, y + 12);
+    if (text === '角色' && y >= 566 && y <= 589) {
+      // 底栏的图标排在标题左侧，标题中心比按钮中心右移 12 px。
+      training.characterX = textCenter(gameContext, raw, x) - 12;
+      button('characterMenu', training.characterX, 580);
+    } else if ((text === '轉生' || text === '转生') && y >= 279 && y <= 536
+      && gameContext.textAlign === 'left') {
+      training.hallEntries.push({ x, y, point: menuPoint(gameContext, x + 80, y + 17) });
+    } else if (/^轉生導師\s*[：:]\s*人物轉生/.test(text) && y >= 298 && y <= 555) {
+      training.hallHint = { x, y, point: menuPoint(gameContext, x + 80, y - 2) };
     } else if (text === '轉生殿' && x === 400 && y >= 48 && y <= 56) {
       training.hall = true;
     } else if (text === '寵物轉生' && x === 230 && y >= 94 && y <= 106) {
@@ -531,7 +536,7 @@
             at: performance.now(), stock: [], merchants: [], petArrows: [], pets: [],
             route: { chapters: [], pages: {}, difficulties: new Map(), cards: new Map() },
             training: options.autoTrainPet ? {
-              mainRows: [], page: [], detailName: [], detailLevel: [], rating: [], inheritance: [],
+              hallEntries: [], mainRows: [], page: [], detailName: [], detailLevel: [], rating: [], inheritance: [],
             } : null,
           };
           // 等这轮画布绘制结束后再读图。游戏后台 Worker 绘制的帧同样会到这里。
@@ -1180,8 +1185,9 @@
   function stepPetTraining(hud, now) {
     const plan = petTraining;
     const view = hud.training;
-    const inVillage = hud.route.village && !view?.hall && !hud.returnToVillage;
-    if (hud.level && !view?.hall && !hud.returnToVillage) {
+    const inHall = view?.hall || Boolean(view?.petTab && view.back);
+    const inVillage = !inHall && !hud.returnToVillage && Boolean(view?.characterMenu || hud.route.village);
+    if (hud.level && !inHall && !hud.returnToVillage && !inVillage) {
       // 游戏的续局已先启动，这一局结果不再操作。
       petTraining = null;
       return false;
@@ -1192,7 +1198,7 @@
         menuAction = null;
         return false;
       }
-      if (view?.hall && view.back && now < plan.deadline) {
+      if (inHall && view.back && now < plan.deadline) {
         selectMenu('train-back', now, plan.status, () => pressCanvasButton(view.back));
       } else {
         show(now < plan.deadline ? plan.status : '练宠未能回村 · 请检查游戏界面');
@@ -1206,7 +1212,8 @@
         menuAction = null;
         return false;
       }
-      const status = plan.phase === 'verify' ? '未确认转生结果 · 返回村庄' : '未能完成练宠检查 · 返回村庄';
+      const status = plan.phase === 'verify' ? '未确认转生结果 · 返回村庄'
+        : plan.waitingFor ? '未找到' + plan.waitingFor + ' · 继续刷图' : '未能完成练宠检查 · 返回村庄';
       return finishPetTraining(now, status);
     }
     if (plan.phase === 'return') {
@@ -1214,20 +1221,38 @@
         selectMenu('train-return', now, '回村检查宠物转生', () => pressCanvasButton(hud.returnToVillage));
         return true;
       }
-      if (!inVillage) return true;
+      if (!inVillage && !inHall) {
+        show('回村后查找底栏「角色」');
+        return true;
+      }
       plan.phase = 'inspect';
       plan.deadline = now + 12000;
     }
     if (inVillage && plan.phase === 'inspect') {
-      if (view.hallMenu) selectMenu('train-hall', now, '进入转生殿', () => pressCanvasButton(view.hallMenu));
-      else if (view.characterMenu) {
-        selectMenu('train-character', now, '打开角色菜单', () => pressCanvasButton(view.characterMenu));
+      const hallMenu = view.hallEntries.find(entry =>
+        (view.hallHint && Math.abs(entry.x - view.hallHint.x) <= 2 && Math.abs(entry.y + 19 - view.hallHint.y) <= 3)
+        || (view.characterMenu && Math.abs(entry.x - (view.characterX - 80)) <= 5));
+      const hallPoint = hallMenu?.point ?? (view.hallHint && view.characterMenu
+        && Math.abs(view.hallHint.x - (view.characterX - 80)) <= 5 ? view.hallHint.point : null);
+      if (hallPoint) {
+        if (plan.waitingFor !== '转生殿') plan.deadline = now + 8000;
+        plan.waitingFor = '转生殿';
+        selectMenu('train-hall', now, '角色菜单 → 转生', () => pressCanvasButton(hallPoint));
+      } else if (view.characterMenu) {
+        plan.waitingFor = '角色菜单的「转生」';
+        selectMenu('train-character', now, '打开底栏「角色」', () => pressCanvasButton(view.characterMenu));
+      } else {
+        plan.waitingFor = '底栏「角色」';
+        show('等待底栏「角色」');
       }
       return true;
     }
-    if (!view?.hall) return true;
+    if (!inHall) return true;
     if (plan.phase === 'inspect' && !view.petTabOpen) {
-      if (view.petTab) selectMenu('train-tab', now, '打开宠物转生', () => pressCanvasButton(view.petTab));
+      if (plan.waitingFor !== '「宠物转生」页签') plan.deadline = now + 8000;
+      plan.waitingFor = '「宠物转生」页签';
+      if (view.petTab) selectMenu('train-tab', now, '转生殿 → 宠物转生', () => pressCanvasButton(view.petTab));
+      else show('等待「宠物转生」页签');
       return true;
     }
     if (!view.petTabOpen) return finishPetTraining(now, '宠物转生页面已切换 · 返回村庄');
@@ -1486,7 +1511,7 @@
     }
     resultSince = null;
     const route = hud.route;
-    if (route.list || route.launch || (route.village && !hud.level)) {
+    if (route.list || route.launch || ((route.village || hud.training?.characterMenu) && !hud.level)) {
       if (options.battleMode === 'off' && !runRoute) return false;
       resetBattleTracking();
       return stepDeparture(route, now);
