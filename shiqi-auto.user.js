@@ -2,7 +2,7 @@
 // @name         石器倖存者自動躲避
 // @name:zh-CN   石器幸存者助手
 // @namespace    sa-survivors-local-helper
-// @version      0.11.1
+// @version      0.12.0
 // @description  副本内自动闪避、拾取、抓宠及处理事件，支持指定地图重复战斗和自动开荒。
 // @match        https://sa-survivors.com/survivors/*
 // @homepageURL  https://github.com/rzj0506/shiqi-auto
@@ -82,7 +82,8 @@
   const difficultyPageSize = 9;
   const highestDifficulty = 'highest';
   const options = {
-    magnet: false, magnetSlot: '', capture: false, rate: 60, pickupBefore: 0, avoidMonsters: true,
+    magnet: false, magnetSlot: '', capture: false, rate: 60,
+    pickupBefore: 0, avoidMonsters: true, avoidBefore: 20,
     battleMode: 'off', battleMap: '', battleDifficulty: '',
   };
   let position = { x: 12, y: 86 };
@@ -99,9 +100,12 @@
       options.battleDifficulty = String(saved.battleDifficulty);
     }
     options.avoidMonsters = saved?.avoidMonsters !== false;
+    if (!options.avoidMonsters) options.avoidBefore = 0;
     if (slotKeys.includes(saved?.magnetSlot)) options.magnetSlot = saved.magnetSlot;
     if (validNumber(saved?.rate, 100)) options.rate = saved.rate;
-    if (validNumber(saved?.pickupBefore, 999)) options.pickupBefore = saved.pickupBefore;
+    for (const field of ['pickupBefore', 'avoidBefore']) {
+      if (validNumber(saved?.[field], 999)) options[field] = saved[field];
+    }
     if (Number.isFinite(saved?.position?.x) && Number.isFinite(saved?.position?.y)) position = saved.position;
   } catch { /* 使用默认设置。 */ }
 
@@ -176,8 +180,16 @@
         <button id="toggle" type="button" aria-pressed="false">启动</button>
       </div>
       <div class="section">
-        <label class="row" for="avoidMonsters"><span>自动躲避首领和怪物</span><input class="switch" id="avoidMonsters" type="checkbox"></label>
-        <small class="hint">需开启战斗小地图（N）</small>
+        <label class="row" for="avoidMonsters"><span>自动躲避首领和精英</span><input class="switch" id="avoidMonsters" type="checkbox"></label>
+        <label class="row subrow" for="avoidBefore">
+          <span>本局等级低于此值时躲小怪</span>
+          <input class="control" id="avoidBefore" type="number" min="0" max="999" step="1">
+        </label>
+        <label class="row subrow" for="pickupBefore">
+          <span>本局等级低于此值时拾取</span>
+          <input class="control" id="pickupBefore" type="number" min="0" max="999" step="1">
+        </label>
+        <small class="hint">0 关闭对应功能 · 避怪优先于拾取 · 需开启战斗小地图（N）</small>
       </div>
       <div class="section">
         <label class="row" for="magnet"><span>打完首领后使用磁石</span><input class="switch" id="magnet" type="checkbox"></label>
@@ -187,13 +199,6 @@
             <option value="">请选择</option><option value="z">Z</option><option value="x">X</option><option value="c">C</option>
           </select>
         </label>
-      </div>
-      <div class="section">
-        <label class="row" for="pickupBefore">
-          <span>本局等级低于此值时拾取</span>
-          <input class="control" id="pickupBefore" type="number" min="0" max="999" step="1">
-        </label>
-        <small class="hint">0 关闭 · 拾取需开启战斗小地图（N）</small>
       </div>
       <div class="section">
         <label class="row" for="capture"><span>追踪并自动捕捉宠物</span><input class="switch" id="capture" type="checkbox"></label>
@@ -260,7 +265,8 @@
   difficultySelect.add(new Option('当前可选的最高难度', highestDifficulty));
   for (const level of difficultyLevels) difficultySelect.add(new Option(level + '%', String(level)));
 
-  for (const field of ['magnet', 'magnetSlot', 'capture', 'rate', 'pickupBefore', 'avoidMonsters', 'battleMode', 'battleMap', 'battleDifficulty']) {
+  for (const field of ['magnet', 'magnetSlot', 'capture', 'rate', 'pickupBefore', 'avoidMonsters', 'avoidBefore',
+    'battleMode', 'battleMap', 'battleDifficulty']) {
     const input = shadow.getElementById(field);
     if (input.type === 'checkbox') input.checked = options[field];
     else input.value = options[field];
@@ -271,6 +277,7 @@
         input.value = String(options[field]);
       } else options[field] = input.value;
       if (field.startsWith('battle')) resetRunRouting();
+      if (['avoidMonsters', 'avoidBefore', 'pickupBefore'].includes(field)) nextMapScan = 0;
       refreshSettings();
       persistOptions();
     });
@@ -416,9 +423,11 @@
       const prefix = /^\s*1/.test(raw) ? '' : '1';
       const width = gameContext.measureText(prefix + raw).width;
       hud.pets.push({ x: textCenter(gameContext, raw, x, prefix) + 14 - width / 2, y: y - 19.5 });
-    } else if (Math.abs(x - 58) <= 1 && Math.abs(y - 59) <= 1 && /^[1-9]\d{0,2}$/.test(text)) {
+    } else if (((Math.abs(x - 60) <= 1 && Math.abs(y - 61) <= 1)
+      || (Math.abs(x - 58) <= 1 && Math.abs(y - 59) <= 1)) && /^[1-9]\d{0,2}$/.test(text)) {
       hud.levelBadge = Number(text);
-    } else if (text === '本局' && Math.abs(x - 58) <= 1 && Math.abs(y - 78) <= 1) {
+    } else if ((text === '本局' && Math.abs(x - 58) <= 1 && Math.abs(y - 78) <= 1)
+      || (x >= 98 && x <= 242 && Math.abs(y - 64) <= 1 && /^本局\s*\d{1,3}\s*[%％]/.test(text))) {
       hud.level = hud.levelBadge;
     } else if (text === '結算' || text === '結算 Enter') {
       if (y >= 65 && y <= 92) hud.loot = true;
@@ -692,7 +701,7 @@
   const threatTypes = [
     { name: '躲避首领', near: 235, clear: 305, weight: 3.5 },
     { name: '躲避精英', near: 170, clear: 220, weight: 1.8 },
-    { name: '躲避怪物', near: 145, clear: 185, weight: 1 },
+    { name: '躲避小怪', near: 185, clear: 225, weight: 1 },
   ];
 
   function isMapGear(data, width, x, y, color) {
@@ -702,7 +711,7 @@
         || match(mapItemOutline, dx * 4, dy * 4, 76)).length >= 3;
   }
 
-  function findMapThreats(data, width, playerX, playerY) {
+  function findMapThreats(data, width, playerX, playerY, avoidNormal) {
     const reach = 23, side = reach * 2 + 1;
     const originX = playerX - reach, originY = playerY - reach;
     const mask = new Uint8Array(side * side);
@@ -711,9 +720,9 @@
         const offset = ((originY + y) * width + originX + x) * 4;
         if (data[offset + 3] < 125) continue;
         const index = y * side + x;
-        if (eventColor(data, offset, bossMarkerColor, 11)) mask[index] = 1;
-        else if (eventColor(data, offset, eliteMarkerColor, 10)) mask[index] = 2;
-        else {
+        if (options.avoidMonsters && eventColor(data, offset, bossMarkerColor, 11)) mask[index] = 1;
+        else if (options.avoidMonsters && eventColor(data, offset, eliteMarkerColor, 10)) mask[index] = 2;
+        else if (avoidNormal) {
           // 普通怪是半透明小红点，地形改变底色，但保留通道差。
           const red = data[offset], green = data[offset + 1], blue = data[offset + 2];
           if (red >= 151 && red - green >= 68 && red - green <= 135
@@ -813,7 +822,7 @@
     return best;
   }
 
-  function readBattleMap(overlay, pickupAllowed) {
+  function readBattleMap(overlay, pickupAllowed, avoidNormal) {
     if (!mapContext) return null;
     const scale = overlay.height / 600;
     const width = mapSample.width, height = mapSample.height;
@@ -824,13 +833,14 @@
     const data = mapContext.getImageData(0, 0, width, height).data;
     const pixel = (x, y) => (y * width + x) * 4;
     const playerX = 81;
-    const playerY = [74, 58].find(y => eventColor(data, pixel(playerX, y), mapPlayerWhite, 7)
+    // 新版普通／紧凑布局的圆心在采样图的 y=72／64，旧版在 74／58。
+    const playerY = [72, 64, 74, 58].find(y => eventColor(data, pixel(playerX, y), mapPlayerWhite, 7)
       && mapAxes.every(([dx, dy]) => eventColor(data, pixel(playerX + dx, y + dy), mapPlayerWhite, 7))
       && mapAxes.filter(([dx, dy]) => eventColor(data, pixel(playerX + dx * 4, y + dy * 4), mapPlayerOutline, 24)).length >= 3);
     if (playerY === undefined) return null;
     const shrine = findMapShrine(data, width, height, playerX, playerY);
     const pickups = [];
-    const threats = options.avoidMonsters ? findMapThreats(data, width, playerX, playerY) : [];
+    const threats = options.avoidMonsters || avoidNormal ? findMapThreats(data, width, playerX, playerY, avoidNormal) : [];
     const blocked = threats.length ? mapRouteBlocks(data, width, playerX, playerY) : [];
     if (!pickupAllowed) return { shrine, pickups, threats, blocked };
     // 小地图用有黑边的方块画装备，用小圆点画素材、肉和石币。
@@ -854,16 +864,24 @@
     return { shrine, pickups, threats, blocked };
   }
 
-  function scanBattleMap(overlay, now, level) {
-    if (now < nextMapScan) return;
+  function shouldAvoidNormalMonsters(level) {
+    // 读不到等级时先保留避怪，直到确认已达到阈值。
+    return options.avoidBefore > 0 && (!Number.isInteger(level) || level < options.avoidBefore);
+  }
+
+  function scanBattleMap(overlay, now, level = null) {
+    if (now < nextMapScan && level === lastMapLevel) return;
+    lastMapLevel = level;
     const pickupAllowed = Number.isInteger(level) && level < options.pickupBefore;
-    battleMap = overlay?.width && overlay.height ? readBattleMap(overlay, pickupAllowed) : null;
+    const avoidNormal = shouldAvoidNormalMonsters(level);
+    if (monsterPlan && !(monsterPlan.target.kind === 2 ? avoidNormal : options.avoidMonsters)) stopMonsterAvoidance();
+    battleMap = overlay?.width && overlay.height ? readBattleMap(overlay, pickupAllowed, avoidNormal) : null;
     if (battleMap) battleMap.at = now;
     try {
       const zoom = Number(localStorage.getItem('soda-sa-zoom'));
       eventZoom = zoom >= 0.8 && zoom <= 2 ? zoom : 1;
     } catch { /* 使用最近一次读到的缩放。 */ }
-    nextMapScan = now + (options.avoidMonsters ? 65 : eventScanInterval);
+    nextMapScan = now + (options.avoidMonsters || avoidNormal ? 65 : eventScanInterval);
   }
 
   function scanEvents(now, hud) {
@@ -900,7 +918,7 @@
   let enabled = false, dodge = null, heldKeys = [], movementTimer = null, lastSample = -Infinity;
   let lastStatus = '';
   let eventPlan = null, eventList = [], nextEventScan = 0, retryMerchantAt = 0, eventZoom = 1;
-  let battleMap = null, nextMapScan = 0, pickupPlan = null, pickupBlockedUntil = 0, monsterPlan = null;
+  let battleMap = null, nextMapScan = 0, lastMapLevel = null, pickupPlan = null, pickupBlockedUntil = 0, monsterPlan = null;
   let magnetUsed = false, captureCandidate = null, nextCaptureAt = 0, petPlan = null;
   let resultSince = null, runRoute = null, menuAction = null, frontierStarted = false;
   let repeatHighest = null;
@@ -992,6 +1010,7 @@
     resetEvents();
     battleMap = null;
     nextMapScan = 0;
+    lastMapLevel = null;
   }
 
   function stepLoot(hud) {
@@ -1277,7 +1296,7 @@
   }
 
   function stepMonsterAvoidance(data, now) {
-    if (!options.avoidMonsters || !battleMap) {
+    if (!battleMap) {
       stopMonsterAvoidance();
       return false;
     }
@@ -1339,7 +1358,7 @@
       const alignment = (target.x * direction.x + target.y * direction.y) / (length * Math.hypot(direction.x, direction.y));
       if (alignment <= 0.1) continue;
       let score = alignment * 100 + (direction === plan.direction ? 10 : 0);
-      if (options.avoidMonsters && battleMap?.threats.length) {
+      if (battleMap?.threats.length) {
         score -= monsterCrossingRisk(direction, Math.max(95, reach / eventZoom), battleMap.threats) * 1.7;
       }
       for (let distance = 6; distance <= reach; distance += 6) {
@@ -1421,17 +1440,11 @@
   }
 
   function stepPickup(data, now, level) {
-    if (!options.pickupBefore) {
+    if (!options.pickupBefore || !Number.isInteger(level) || level >= options.pickupBefore) {
       stopPickup();
       return false;
     }
     if (now < pickupBlockedUntil) return false;
-    if (!Number.isInteger(level) || level >= options.pickupBefore) {
-      stopPickup();
-      if (Number.isInteger(level)) return false;
-      show('等待读取本局等级');
-      return true;
-    }
     if (!battleMap) {
       stopPickup();
       show('拾取需要战斗小地图');
@@ -1449,7 +1462,7 @@
         const extra = last.distance <= 205 ? Math.min(680, Math.max(170, (last.distance - 55) * 5)) : 165;
         pickupPlan.finishAt ??= now + extra;
         const danger = [12, 24, 36, 48].some(distance => warningOnPath(data, pickupPlan.direction, distance))
-          || (options.avoidMonsters && monsterCrossingRisk(pickupPlan.direction, 110, battleMap.threats) > 12);
+          || monsterCrossingRisk(pickupPlan.direction, 110, battleMap.threats) > 12;
         if (now < pickupPlan.finishAt && !danger) {
           drive(pickupPlan.direction);
           show('靠近掉落物 · 本局 ' + level + ' 级');
@@ -1496,7 +1509,9 @@
       stopEvent();
       if (!stepPetApproach(data, now, hud) && !stepPickup(data, now, level)) {
         const belowThreshold = options.capture && validNumber(hud?.rate, 100) && hud.rate <= options.rate;
-        show(belowThreshold ? '捕捉率未达标 · ' + hud.rate + '%' : '监测红圈和事件');
+        if (belowThreshold) show('捕捉率未达标 · ' + hud.rate + '%');
+        else if (!battleMap && (options.avoidMonsters || shouldAvoidNormalMonsters(level))) show('避怪需要战斗小地图（N）');
+        else show('监测红圈和事件');
       }
       return;
     }
@@ -1550,7 +1565,7 @@
       dodge.checkAt = now + 95;
       const routes = directions.map(direction => {
         const route = assessEscape(data, direction);
-        if (options.avoidMonsters && battleMap?.threats.length) {
+        if (battleMap?.threats.length) {
           const risk = monsterCrossingRisk(direction, 110, battleMap.threats);
           route.score += Math.min(52, risk * 0.5);
         }
@@ -1590,7 +1605,7 @@
       show('游戏已暂停');
       return;
     }
-    if (document.activeElement?.closest('input, textarea, select, [contenteditable="true"]')) {
+    if ((shadow.activeElement ?? document.activeElement)?.closest('input, textarea, select, [contenteditable="true"]')) {
       resetBattleTracking();
       show('等待游戏输入框关闭');
       return;
