@@ -2,7 +2,7 @@
 // @name         石器倖存者自動躲避
 // @name:zh-CN   石器幸存者助手
 // @namespace    sa-survivors-local-helper
-// @version      0.13.1
+// @version      0.13.2
 // @description  副本内自动闪避、拾取、抓宠及处理事件，支持重复战斗、自动开荒和自动练宠。
 // @match        https://sa-survivors.com/survivors/*
 // @homepageURL  https://github.com/rzj0506/shiqi-auto
@@ -1165,12 +1165,18 @@
     // 游戏只给被选中的卡片画金色描边，出战标记本身不会改变边框。
     const { x, y, scale } = row.border;
     const width = Math.max(1, Math.round(115 * scale));
-    const pixels = gameContext.getImageData(Math.round(x), Math.round(y - scale / 2), width, 1).data;
-    let hits = 0;
-    for (let i = 0; i < pixels.length; i += 4) {
-      if (pixels[i + 3] >= 225 && eventColor(pixels, i, [255, 211, 107], 18)) hits++;
+    const height = Math.max(3, Math.ceil(scale * 3));
+    const pixels = gameContext.getImageData(Math.round(x), Math.round(y - height / 2), width, height).data;
+    // 缩放和画布坐标取整会让描边跨像素。只要其中一行连续命中即确认选中。
+    for (let dy = 0; dy < height; dy++) {
+      let hits = 0;
+      for (let dx = 0; dx < width; dx++) {
+        const i = (dy * width + dx) * 4;
+        if (pixels[i + 3] >= 225 && eventColor(pixels, i, [255, 211, 107], 18)) hits++;
+      }
+      if (hits >= width * 0.6) return true;
     }
-    return hits >= width * 0.6;
+    return false;
   }
 
   function finishPetTraining(now, status) {
@@ -1213,6 +1219,7 @@
         return false;
       }
       const status = plan.phase === 'verify' ? '未确认转生结果 · 返回村庄'
+        : plan.phase === 'confirm' ? '二次确认未完成 · 继续刷图'
         : plan.waitingFor ? '未找到' + plan.waitingFor + ' · 继续刷图' : '未能完成练宠检查 · 返回村庄';
       return finishPetTraining(now, status);
     }
@@ -1255,7 +1262,10 @@
       else show('等待「宠物转生」页签');
       return true;
     }
-    if (!view.petTabOpen) return finishPetTraining(now, '宠物转生页面已切换 · 返回村庄');
+    if (!view.petTabOpen) {
+      show('等待宠物转生页面完整显示');
+      return true;
+    }
 
     const detail = view.detailName.join('').trim().match(/^(.+?)(?:[（(]\s*([1-5])\s*轉[）)])?$/);
     const level = Number(view.detailLevel.join('').match(/^\s*Lv\s*(\d{1,3})\s*成長檔/)?.[1]);
@@ -1265,7 +1275,7 @@
       if (samePet && turn === plan.nextTurn && level === 1) {
         return finishPetTraining(now, '完美转生成功 · ' + plan.pet.name + ' ' + turn + ' 转');
       }
-      show('等待游戏确认宠物转生');
+      show('已点第二次确认 · 等待转生结果');
       return true;
     }
 
@@ -1276,14 +1286,24 @@
       && /^\s*轉生後[：:]\s*Lv\s*1\s*[、,，]\s*繼承\s*20\s*[%％]/.test(view.inheritance.join(''));
     if (plan.phase === 'confirm') {
       if (!selected || !sameBefore || !perfect || turn !== plan.nextTurn - 1 || view.ineligible) {
-        return finishPetTraining(now, '完美转生条件已变化 · 继续刷图');
+        show('重新核对出战主宠和五星条件');
+        return true;
       }
-      if (now - plan.preparedAt >= 2700) return finishPetTraining(now, '未收到转生确认 · 继续刷图');
-      if (view.confirm && now - plan.preparedAt >= 600) {
+      const elapsed = now - plan.preparedAt;
+      if (view.confirm && elapsed >= 500 && elapsed < 2950) {
         // 确认只点一次。服务器响应慢时等画面更新，避免重复提交。
         plan.phase = 'verify';
         plan.deadline = now + 12000;
+        show('已点第二次确认 · 等待转生结果');
         pressCanvasButton(view.confirm);
+      } else if (view.prepare && view.nextTurn === plan.nextTurn && elapsed >= 1200 && plan.prepareAttempts < 3) {
+        // 仍显示首次按钮表示尚未提交。重新打开游戏的确认窗口。
+        plan.preparedAt = now;
+        plan.prepareAttempts++;
+        show('重新打开五星转生确认');
+        pressCanvasButton(view.prepare);
+      } else {
+        show('等待「再按一次确定」');
       }
       return true;
     }
@@ -1308,14 +1328,17 @@
       return true;
     }
     if (!sameBefore) return finishPetTraining(now, '出战主宠与本局结算不符 · 继续刷图');
-    if (!view.prepare || !perfect || view.nextTurn !== turn + 1) {
+    const nextTurn = turn + 1;
+    if (!perfect || view.ineligible || nextTurn > 5 || (!view.confirm && view.nextTurn !== nextTurn)) {
       return finishPetTraining(now, '未满足五星完美转生 · 继续刷图');
     }
     plan.phase = 'confirm';
-    plan.nextTurn = view.nextTurn;
+    plan.nextTurn = nextTurn;
     plan.preparedAt = now;
-    show('确认五星完美转生 · ' + plan.pet.name);
-    pressCanvasButton(view.prepare);
+    plan.prepareAttempts = 1;
+    plan.deadline = now + 10000;
+    show('等待「再按一次确定」 · ' + plan.pet.name);
+    if (!view.confirm && view.prepare) pressCanvasButton(view.prepare);
     return true;
   }
 
